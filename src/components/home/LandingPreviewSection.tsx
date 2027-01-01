@@ -16,6 +16,7 @@ interface LandingPreviewSectionProps {
   xpChartData: Array<{ date: string; xp: number }>;
   timeChartData: Array<{ date: string; time: number }>;
   landingHeatmapPreviewData: Array<{ date: string; xp: number; time: number }>;
+  initialYear: number;
   totalXp: number;
   totalTime: number;
   averageXp: number;
@@ -112,6 +113,7 @@ export default function LandingPreviewSection({
   xpChartData,
   timeChartData,
   landingHeatmapPreviewData,
+  initialYear,
   totalXp,
   totalTime,
   averageXp,
@@ -134,7 +136,7 @@ export default function LandingPreviewSection({
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
         <div className={`${sectionCardClassName} overflow-hidden p-4 md:col-span-12 sm:p-5`}>
-          <HeatmapChart data={landingHeatmapPreviewData} closeTooltipOnScroll />
+          <HeatmapChart data={landingHeatmapPreviewData} initialYear={initialYear} closeTooltipOnScroll />
         </div>
 
         <div className="md:col-span-6">

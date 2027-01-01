@@ -1,9 +1,13 @@
 import type { UserData, DuolingoRawUser, Course } from "../types";
 import {
   DEFAULT_TIMEZONE,
+  addCalendarDays,
   getBrowserTimeZone,
+  getDateKeyFromParts,
   getDateKeyInTimeZone,
+  getZonedDateParts,
   sanitizeTimeZone,
+  type ZonedDateParts,
 } from '../utils/timezone';
 
 const LEAGUE_TIERS = [
@@ -13,34 +17,8 @@ const LEAGUE_TIERS = [
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
-const formatters = {
-  localDate: new Map<string, Intl.DateTimeFormat>(),
-  startOfDay: new Map<string, Intl.DateTimeFormat>(),
-  monday: new Map<string, Intl.DateTimeFormat>(),
-};
-
 function toLocalDateKey(date: Date, timeZone: string = DEFAULT_TIMEZONE): string {
   return getDateKeyInTimeZone(date, timeZone);
-}
-
-function getStartOfDayInTimezone(date: Date, timeZone: string = DEFAULT_TIMEZONE): number {
-  const normalizedTimeZone = sanitizeTimeZone(timeZone);
-  const dateKey = toLocalDateKey(date, timeZone);
-  let formatter = formatters.startOfDay.get(normalizedTimeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: normalizedTimeZone,
-      timeZoneName: 'shortOffset'
-    });
-    formatters.startOfDay.set(normalizedTimeZone, formatter);
-  }
-  const parts = formatter.formatToParts(date);
-  const offsetPart = parts.find(p => p.type === 'timeZoneName')?.value || 'GMT+00:00';
-  const offsetMatch = offsetPart.match(/([+-])(\d+)(?::(\d+))?/);
-  const offset = offsetMatch
-    ? `${offsetMatch[1]}${offsetMatch[2].padStart(2, '0')}:${(offsetMatch[3] || '0').padStart(2, '0')}`
-    : '+00:00';
-  return new Date(`${dateKey}T00:00:00${offset}`).getTime();
 }
 
 function parseSummaryDateKey(date: number | string, timeZone: string = DEFAULT_TIMEZONE): string | null {
@@ -52,11 +30,16 @@ function parseSummaryDateKey(date: number | string, timeZone: string = DEFAULT_T
   const dateStr = String(date).trim().replace(/\//g, '-');
   const plainDateMatch = dateStr.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (plainDateMatch) {
-    const [, year, month, day] = plainDateMatch;
-    const normalizedDate = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
-    const validationDate = new Date(`${normalizedDate}T12:00:00Z`);
-    if (!isNaN(validationDate.getTime())) {
-      return normalizedDate;
+    const year = Number(plainDateMatch[1]);
+    const month = Number(plainDateMatch[2]);
+    const day = Number(plainDateMatch[3]);
+    const validationDate = new Date(Date.UTC(year, month - 1, day));
+    if (
+      validationDate.getUTCFullYear() === year &&
+      validationDate.getUTCMonth() === month - 1 &&
+      validationDate.getUTCDate() === day
+    ) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
     return null;
   }
@@ -66,34 +49,20 @@ function parseSummaryDateKey(date: number | string, timeZone: string = DEFAULT_T
   return toLocalDateKey(d, timeZone);
 }
 
-function getMonday(date: Date, timeZone: string = DEFAULT_TIMEZONE): Date {
-  let formatter = formatters.monday.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-CA', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      weekday: 'short',
-      timeZone
-    });
-    formatters.monday.set(timeZone, formatter);
-  }
-
-  const parts = formatter.formatToParts(date);
-  const year = parseInt(parts.find(p => p.type === 'year')?.value || '2024');
-  const month = parseInt(parts.find(p => p.type === 'month')?.value || '1') - 1;
-  const day = parseInt(parts.find(p => p.type === 'day')?.value || '1');
-
-  const localDate = new Date(year, month, day);
-  const dayOfWeek = localDate.getDay();
-
+function getMondayParts(date: Date, timeZone: string = DEFAULT_TIMEZONE): ZonedDateParts {
+  const parts = getZonedDateParts(date, timeZone);
+  const localDayUtc = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  const dayOfWeek = localDayUtc.getUTCDay();
   const daysToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  return addCalendarDays(parts, -daysToMonday);
+}
 
-  const monday = new Date(localDate);
-  monday.setDate(localDate.getDate() - daysToMonday);
-  monday.setHours(0, 0, 0, 0);
-
-  return monday;
+function formatCalendarDayLabel(parts: ZonedDateParts): string {
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(parts.year, parts.month - 1, parts.day)));
 }
 
 function calcDaysSince(createdAt: Date, timeZone: string = DEFAULT_TIMEZONE): number {
@@ -368,12 +337,12 @@ export function transformDuolingoData(rawData: DuolingoRawUser, rawTimeZone: str
       const dateKey = parseSummaryDateKey(summary.date, timeZone);
       if (!dateKey) continue;
 
-      const gainedXp = summary.gainedXp ?? summary.gained_xp ?? 0;
-      xpByDate.set(dateKey, gainedXp);
+      const gainedXp = Number(summary.gainedXp ?? summary.gained_xp ?? 0) || 0;
+      xpByDate.set(dateKey, (xpByDate.get(dateKey) || 0) + gainedXp);
 
-      const sessionTimeSeconds = summary.totalSessionTime ?? summary.total_session_time ?? 0;
+      const sessionTimeSeconds = Number(summary.totalSessionTime ?? summary.total_session_time ?? 0) || 0;
       const minutes = Math.round(sessionTimeSeconds / 60);
-      timeByDate.set(dateKey, minutes);
+      timeByDate.set(dateKey, (timeByDate.get(dateKey) || 0) + minutes);
     }
   }
 
@@ -425,31 +394,25 @@ export function transformDuolingoData(rawData: DuolingoRawUser, rawTimeZone: str
   const dailyXpHistory: { date: string; xp: number }[] = [];
   const dailyTimeHistory: { date: string; time: number }[] = [];
   const today = new Date();
-  const dailyRangeEnd = getStartOfDayInTimezone(today, timeZone);
-  const dayLabelFormatter = new Intl.DateTimeFormat('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    timeZone,
-  });
+  const todayParts = getZonedDateParts(today, timeZone);
+  const todayDateKey = getDateKeyFromParts(todayParts);
 
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(dailyRangeEnd - i * MS_PER_DAY);
-    const dateKey = toLocalDateKey(d, timeZone);
-    const dayLabel = dayLabelFormatter.format(d);
+    const parts = addCalendarDays(todayParts, -i);
+    const dateKey = getDateKeyFromParts(parts);
+    const dayLabel = formatCalendarDayLabel(parts);
     dailyXpHistory.push({ date: dayLabel, xp: xpByDate.get(dateKey) || 0 });
     dailyTimeHistory.push({ date: dayLabel, time: timeByDate.get(dateKey) || 0 });
   }
 
   const weeklyXpHistory: { date: string; xp: number; isFuture: boolean }[] = [];
   const weeklyTimeHistory: { date: string; time: number; isFuture: boolean }[] = [];
-  const monday = getMonday(today, timeZone);
-  const weekStart = getStartOfDayInTimezone(monday, timeZone);
-  const todayDateKey = toLocalDateKey(today, timeZone);
+  const mondayParts = getMondayParts(today, timeZone);
 
   for (let i = 0; i < 7; i++) {
-    const d = new Date(weekStart + i * MS_PER_DAY);
-    const dateKey = toLocalDateKey(d, timeZone);
-    const dayLabel = dayLabelFormatter.format(d);
+    const parts = addCalendarDays(mondayParts, i);
+    const dateKey = getDateKeyFromParts(parts);
+    const dayLabel = formatCalendarDayLabel(parts);
     const isFuture = dateKey > todayDateKey;
 
     weeklyXpHistory.push({
@@ -467,7 +430,7 @@ export function transformDuolingoData(rawData: DuolingoRawUser, rawTimeZone: str
   const yearlyXpHistory: { date: string; xp: number; time?: number }[] = [];
   xpByDate.forEach((xp, date) => yearlyXpHistory.push({ date, xp, time: timeByDate.get(date) }));
 
-  const monthlyXpHistory = generateMonthlyXpHistory(xpByDate);
+  const monthlyXpHistory = generateMonthlyXpHistory(xpByDate, timeZone);
 
   const tierIndex = resolveTierIndex(rawAny, rawData);
   const leagueName = (tierIndex >= 0 && tierIndex < LEAGUE_TIERS.length)
@@ -504,13 +467,21 @@ export function transformDuolingoData(rawData: DuolingoRawUser, rawTimeZone: str
   };
 }
 
-function generateMonthlyXpHistory(xpByDate: Map<string, number>): { date: string; xp: number }[] {
+function generateMonthlyXpHistory(
+  xpByDate: Map<string, number>,
+  timeZone: string = DEFAULT_TIMEZONE,
+): { date: string; xp: number }[] {
   const monthlyData = new Map<string, number>();
-  const today = new Date();
+  const todayParts = getZonedDateParts(new Date(), timeZone);
+  const monthFormatter = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
 
   for (let i = 11; i >= 0; i--) {
-    const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-    const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const d = new Date(Date.UTC(todayParts.year, todayParts.month - 1 - i, 1));
+    const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     monthlyData.set(monthKey, 0);
   }
 
@@ -523,9 +494,8 @@ function generateMonthlyXpHistory(xpByDate: Map<string, number>): { date: string
 
   const result: { date: string; xp: number }[] = [];
   monthlyData.forEach((xp, monthKey) => {
-    const [year, month] = monthKey.split('-');
-    const date = new Date(parseInt(year), parseInt(month) - 1);
-    const label = date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'short' });
+    const [year, month] = monthKey.split('-').map(Number);
+    const label = monthFormatter.format(new Date(Date.UTC(year, month - 1, 1)));
     result.push({ date: label, xp });
   });
 

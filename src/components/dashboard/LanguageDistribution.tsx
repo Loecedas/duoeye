@@ -90,6 +90,10 @@ const LANGUAGE_FLAGS: Record<string, string> = {
 };
 
 function resolveLanguageName(code: string): string {
+  return LANGUAGE_NAMES[code] || resolveLanguageNameFallback(code);
+}
+
+function resolveLanguageNameFallback(code: string): string {
   const map: Record<string, string> = {
     en: '英语',
     'zh-CN': '中文',

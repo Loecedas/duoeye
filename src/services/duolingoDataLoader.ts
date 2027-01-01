@@ -28,16 +28,22 @@ async function fetchWithTimeout(
 
   try {
     const response = await fetch(url, { headers, signal: controller.signal });
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       return { data: null, status: response.status };
     }
 
-    return { data: await response.json(), status: response.status };
+    try {
+      const data = await response.json();
+      return { data, status: response.status };
+    } catch {
+      // 响应体读取/解析失败（超时或非法 JSON）
+      return { data: null, status: controller.signal.aborted ? 0 : 502 };
+    }
   } catch {
-    clearTimeout(timeoutId);
     return { data: null, status: 0 };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -75,15 +81,10 @@ export function getDuolingoToken(locals?: any): string {
   );
 }
 
-export function normalizeUsername(rawUsername: unknown, locals?: any): string {
-  if (typeof rawUsername === 'string' && rawUsername.trim()) {
-    return rawUsername.trim();
-  }
-  const envUsername = getEnv('DUOLINGO_USERNAME', locals);
-  if (envUsername) {
-    return envUsername;
-  }
-  return '';
+export function normalizeUsername(rawUsername: unknown, _locals?: any): string {
+  // 仅接受请求方显式传入的用户名，不再回退到服务端环境变量账号，
+  // 避免匿名请求直接读取到配置在环境变量中的账号数据。
+  return typeof rawUsername === 'string' ? rawUsername.trim() : '';
 }
 
 export function isValidUsername(username: string): boolean {
@@ -151,9 +152,11 @@ export async function getDuolingoUserData(
     throw new DuolingoDataError('找不到该用户，请检查用户名是否正确', 404);
   }
 
+  const encodedUserId = encodeURIComponent(String(userId));
+
   // 2) 用新接口获取完整用户数据（含数学/音乐/象棋等非语言课程，与 duodash 一致）
   const mainResult = await fetchWithTimeout(
-    `${DUOLINGO_BASE_URL}/2023-05-23/users/${userId}`,
+    `${DUOLINGO_BASE_URL}/2023-05-23/users/${encodedUserId}`,
     headers,
     10000,
   );
@@ -186,7 +189,7 @@ export async function getDuolingoUserData(
 
   // 3) 获取 xp_summaries（获取完整历史数据，与 duodash 一致）
   const xpResult = await fetchWithTimeout(
-    `${DUOLINGO_BASE_URL}/2017-06-30/users/${userId}/xp_summaries?startDate=1970-01-01`,
+    `${DUOLINGO_BASE_URL}/2017-06-30/users/${encodedUserId}/xp_summaries?startDate=1970-01-01`,
     headers,
     12000,
   );

@@ -1,10 +1,8 @@
 import type { APIRoute } from 'astro';
-import { getEnv } from '../utils/env';
+import { escapeXml, resolveSiteUrl } from '../utils/siteUrl';
 
 export const GET: APIRoute = async ({ url, request, locals }) => {
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host;
-  const protocol = request.headers.get('x-forwarded-proto') || 'https';
-  const siteUrl = getEnv('SITE_URL', locals) || `${protocol}://${host}`;
+  const siteUrl = escapeXml(resolveSiteUrl(request, url, locals));
   const robots = `User-agent: *
 Allow: /
 

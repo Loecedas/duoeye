@@ -1,11 +1,9 @@
 import type { APIRoute } from 'astro';
-import { getEnv } from '../utils/env';
+import { escapeXml, resolveSiteUrl } from '../utils/siteUrl';
 
 export const GET: APIRoute = async ({ url, request, locals }) => {
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host;
-  const protocol = request.headers.get('x-forwarded-proto') || 'https';
-  const siteUrl = getEnv('SITE_URL', locals) || `${protocol}://${host}`;
-  
+  const siteUrl = resolveSiteUrl(request, url, locals);
+
   // Define core pages for DuoEye
   // Since dashboard requires a username parameter (e.g. /dashboard?username=xxx),
   // we index the homepage and the main dashboard template.
@@ -14,7 +12,7 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
   ];
 
   const xmlUrls = pages.map(page => {
-    const loc = `${siteUrl}/${page.path}`.replace(/\/$/, '');
+    const loc = escapeXml(`${siteUrl}/${page.path}`.replace(/\/$/, ''));
     return `  <url>
     <loc>${loc}</loc>
     <lastmod>${new Date().toISOString().split('T')[0]}</lastmod>

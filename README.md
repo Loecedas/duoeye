@@ -112,7 +112,8 @@ npm run preview  # 本地预览构建产物
 | `ZENMUX_API_KEY` | 可选 | Zenmux 密钥 |
 | `CUSTOM_API_KEY` | 可选 | 自定义中转密钥（`AI_PROVIDER=custom` 时必填） |
 | `AI_BASE_URL` | 可选 | 自定义中转接口 URL（`AI_PROVIDER=custom` 时必填） |
-| `API_SECRET_TOKEN` | 可选 | API 路由访问防护 Token，设置后接口需鉴权 |
+| `API_SECRET_TOKEN` | 可选 | API 路由访问防护 Token；设置后外部请求需通过 `x-api-token` 或 `Authorization: Bearer` 携带，本站页面发起的同源浏览器请求会自动放行。仅作基础防护，请求头可被伪造，不能替代 WAF/限流 |
+| `SITE_URL` | 可选 | 站点对外访问地址（如 `https://your-domain.example`），用于 sitemap/robots/规范链接，建议生产环境配置以避免依赖 Host 头 |
 
 ## 获取多邻国 Token
 

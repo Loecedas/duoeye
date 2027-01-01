@@ -1,7 +1,8 @@
 /**
  * 跨平台环境配置与密钥提取工具
- * 支持 Cloudflare Workers (cloudflare:workers),
- * Node.js (process.env), 以及 Vite / Astro (import.meta.env)
+ * 支持 Cloudflare Workers (cloudflare:workers)、
+ * locals.env 以及 Node.js (process.env)。
+ * 注意：不使用 import.meta.env，避免构建时把密钥内联进产物。
  */
 
 let workersModule: any = undefined;
@@ -53,16 +54,8 @@ export function getEnv(key: string, locals?: any): string {
     if (val) return val;
   }
 
-  // 3. 读取 Vite / Astro 构建注入的环境变量 (import.meta.env)
-  try {
-    const metaEnv = (import.meta as any).env as Record<string, any> | undefined;
-    if (metaEnv && metaEnv[key] !== undefined && metaEnv[key] !== null) {
-      const val = String(metaEnv[key]).trim();
-      if (val) return val;
-    }
-  } catch {
-    // 忽略异常
-  }
+  // 注意：不要回退读取 import.meta.env。
+  // 构建工具会在打包时把 .env 中的所有变量（包括密钥）内联进产物，造成密钥泄露。
 
   return '';
 }

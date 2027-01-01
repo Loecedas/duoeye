@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import { navigate } from 'astro:transitions/client';
 import AppIcon from './shared/AppIcon';
 import DuoWordmark from './shared/DuoWordmark';
@@ -18,7 +18,6 @@ import {
   resolveThemeMode,
   type ThemeMode,
 } from '../utils/theme';
-import { getBrowserTimeZone, getDateKeyInTimeZone } from '../utils/timezone';
 import {
   EmojiModeIcon,
   MenuIcon,
@@ -37,11 +36,6 @@ import LandingPreviewSection from './home/LandingPreviewSection';
 
 const USERNAME_STORAGE_KEY = 'duoeye_username';
 const USERDATA_STORAGE_KEY = 'duoeye_userdata';
-
-function getInitialEmojiIconMode(): EmojiIconMode {
-  if (typeof window === 'undefined') return 'emoji';
-  return resolveEmojiIconMode(window.localStorage.getItem(EMOJI_ICON_MODE_STORAGE_KEY));
-}
 
 const heatmapXpScale = [0, 8, 22, 38, 60];
 const heatmapTimeScale = [0, 4, 9, 16, 28];
@@ -99,11 +93,10 @@ const faqItems = [
   },
   {
     question: '会长期保存我的数据吗？',
-    answer: '首页只会把结果暂存在当前浏览器会话里，方便直接进入仪表盘查看。',
+    answer: '数据会缓存在当前浏览器本地（localStorage / sessionStorage）用于加速展示；点击退出或跨天后会自动清除。',
   },
 ];
 
-const landingHeatmapPreviewData = buildLandingHeatmapPreviewData();
 const totalXp = xpChartData.reduce((sum, item) => sum + item.xp, 0);
 const totalTime = timeChartData.reduce((sum, item) => sum + item.time, 0);
 const averageXp = Math.round(totalXp / xpChartData.filter((item) => item.xp > 0).length);
@@ -146,21 +139,17 @@ const mobileMenuCompactItemClassName =
 const mobileMenuExpandedItemClassName =
   'flex min-h-[68px] flex-col items-center justify-center rounded-[24px] border border-black/5 bg-[linear-gradient(180deg,rgba(255,255,255,0.84),rgba(248,249,252,0.92))] px-2 py-2 text-center shadow-[0_10px_24px_rgba(15,23,42,0.05)] transition-[transform,box-shadow,border-color,background-color] duration-300 hover:-translate-y-0.5 hover:shadow-[0_14px_28px_rgba(15,23,42,0.08)] xs:px-2.5 sm:px-4 dark:border-white/10 dark:bg-[linear-gradient(180deg,rgba(58,58,60,0.72),rgba(34,34,36,0.9))] dark:hover:shadow-[0_16px_28px_rgba(0,0,0,0.2)]';
 
-function formatDateKey(date: Date): string {
-  return getDateKeyInTimeZone(date, getBrowserTimeZone());
-}
-
-function buildLandingHeatmapPreviewData() {
-  const currentYear = new Date().getFullYear();
-  const startDate = new Date(currentYear - 1, 0, 1);
-  const endDate = new Date(currentYear, 11, 31);
+function buildLandingHeatmapPreviewData(currentYear: number) {
+  const startDate = new Date(Date.UTC(currentYear - 1, 0, 1));
+  const endDate = new Date(Date.UTC(currentYear, 11, 31));
   const entries: Array<{ date: string; xp: number; time: number }> = [];
   const cursor = new Date(startDate);
 
+  // 使用固定 UTC 计算，确保服务端与客户端渲染结果一致（避免 hydration mismatch）
   while (cursor <= endDate) {
-    const year = cursor.getFullYear();
-    const dayOfYear = Math.floor((cursor.getTime() - new Date(year, 0, 1).getTime()) / 86400000) + 1;
-    const seed = year * 1000 + dayOfYear * 97 + (cursor.getDay() + 1) * 193;
+    const year = cursor.getUTCFullYear();
+    const dayOfYear = Math.floor((cursor.getTime() - Date.UTC(year, 0, 1)) / 86400000) + 1;
+    const seed = year * 1000 + dayOfYear * 97 + (cursor.getUTCDay() + 1) * 193;
     const normalized = ((Math.sin(seed * 12.9898) * 43758.5453) % 1 + 1) % 1;
 
     let level = 0;
@@ -170,12 +159,12 @@ function buildLandingHeatmapPreviewData() {
     else if (normalized > 0.25) level = 1;
 
     entries.push({
-      date: formatDateKey(cursor),
+      date: cursor.toISOString().slice(0, 10),
       xp: heatmapXpScale[level],
       time: heatmapTimeScale[level],
     });
 
-    cursor.setDate(cursor.getDate() + 1);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
   return entries;
@@ -243,24 +232,18 @@ function HeroMetric({
   );
 }
 
-export default function LandingHero() {
+export default function LandingHero({ initialYear = new Date().getFullYear() }: { initialYear?: number }) {
+  const landingHeatmapPreviewData = useMemo(
+    () => buildLandingHeatmapPreviewData(initialYear),
+    [initialYear],
+  );
   const [username, setUsername] = useState('');
   const [loading, setLoading] = useState(false);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
-    if (typeof window === 'undefined') return 'system';
-    return resolveThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
-  });
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => {
-    if (typeof window === 'undefined') return 'light';
-    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
-    const mode = resolveThemeMode(savedTheme);
-    if (mode === 'system') {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    return mode;
-  });
+  // 初始值保持与服务端渲染一致，挂载后再从 localStorage 同步，避免 hydration mismatch
+  const [themeMode, setThemeMode] = useState<ThemeMode>('system');
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('light');
   const [animationsEnabled, setAnimationsEnabled] = useState(true);
-  const [emojiIconMode, setEmojiIconMode] = useState<EmojiIconMode>(getInitialEmojiIconMode);
+  const [emojiIconMode, setEmojiIconMode] = useState<EmojiIconMode>('emoji');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -389,7 +372,9 @@ export default function LandingHero() {
     sessionStorage.removeItem(USERDATA_STORAGE_KEY);
     localStorage.setItem(USERNAME_STORAGE_KEY, trimmed);
     localStorage.removeItem(USERDATA_STORAGE_KEY);
-    navigate(`/dashboard?username=${encodeURIComponent(trimmed)}`);
+    navigate(`/dashboard?username=${encodeURIComponent(trimmed)}`).catch(() => {
+      setLoading(false);
+    });
   }
 
   function handleThemeChange(mode: ThemeMode) {
@@ -740,6 +725,7 @@ export default function LandingHero() {
               xpChartData={xpChartData}
               timeChartData={timeChartData}
               landingHeatmapPreviewData={landingHeatmapPreviewData}
+              initialYear={initialYear}
               totalXp={totalXp}
               totalTime={totalTime}
               averageXp={averageXp}
@@ -782,7 +768,7 @@ export default function LandingHero() {
             多邻国学习数据可视化工具。输入用户名，快速生成和首页一致风格的数据仪表盘。
           </p>
           <p className="mt-6 text-xs text-apple-gray6/80 dark:text-apple-dark6/80">
-            <span style={{ fontFamily: 'Arial, sans-serif' }}>©</span> {new Date().getFullYear()} DuoEye · 非官方第三方工具
+            <span style={{ fontFamily: 'Arial, sans-serif' }}>©</span> {initialYear} DuoEye · 非官方第三方工具
           </p>
         </div>
       </footer>

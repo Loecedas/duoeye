@@ -112,7 +112,8 @@ npm run preview  # Preview production build locally
 | `ZENMUX_API_KEY` | Optional | Zenmux API Key |
 | `CUSTOM_API_KEY` | Optional | Custom endpoint key (required when `AI_PROVIDER=custom`) |
 | `AI_BASE_URL` | Optional | Custom proxy API base URL (required when `AI_PROVIDER=custom`) |
-| `API_SECRET_TOKEN` | Optional | Access token for API routing security |
+| `API_SECRET_TOKEN` | Optional | Access token for API routes. When set, external requests must send it via `x-api-token` or `Authorization: Bearer`; same-origin browser requests from the built-in frontend are allowed automatically. Basic protection only: headers can be spoofed, so use it alongside WAF/rate limiting |
+| `SITE_URL` | Optional | Public site URL (e.g. `https://your-domain.example`) used for sitemap, robots and canonical links. Recommended in production to avoid relying on the Host header |
 
 ## Getting Duolingo JWT Token
 
