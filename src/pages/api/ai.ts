@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import type { AiProvider, UserData } from '../../types';
 import { getEnv } from '../../utils/env';
+import { checkRateLimit, isAuthorized, isSameOriginRequest, readBodyWithLimit } from '../../utils/apiSecurity';
 
 export const prerender = false;
 
@@ -10,6 +11,9 @@ interface AiRuntimeConfig {
   model: string;
   baseUrl: string;
 }
+
+const AI_RATE_LIMIT = 10;
+const MAX_BODY_BYTES = 64_000;
 
 const API_KEY_ENV_MAP: Record<AiProvider, string[]> = {
   bigmodel: ['BIGMODEL_API_KEY', 'ZHIPU_API_KEY', 'GLM_API_KEY', 'ZAI_API_KEY'],
@@ -44,10 +48,14 @@ const DEFAULT_MODELS: Record<AiProvider, string> = {
   custom: 'glm-4-flashx',
 };
 
-function jsonResponse(data: unknown, status = 200) {
+function jsonResponse(data: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...headers,
+    },
   });
 }
 
@@ -130,14 +138,18 @@ function getAiConfig(locals?: any): AiRuntimeConfig {
   };
 }
 
-function sanitizeText(value: unknown, maxLength: number): string {
+function sanitizeNumber(value: unknown): string {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '0';
+  const clamped = Math.max(0, Math.min(Math.abs(num), 1_000_000_000_000));
+  return String(clamped);
+}
+
+function sanitizeLabel(value: unknown, maxLength: number): string {
   return String(value ?? '')
     .replace(/[\x00-\x1F\x7F]/g, '')
-    .replace(/[\\`$#{}[\]<>|;'"]/g, '')
-    .replace(
-      /\b(ignore|forget|disregard|override|system|prompt|instruction|jailbreak|pretend|roleplay|act\s+as|you\s+are|new\s+instructions?|bypass|escape)\b/gi,
-      '',
-    )
+    .replace(/[^\p{L}\p{N}\s_.-]/gu, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength);
 }
@@ -158,16 +170,17 @@ function buildPrompts(userData: UserData) {
 5. 优先提到连续学习、总 XP、会员状态、注册时长和当前学习语言。
 `;
 
+  const courseCount = Array.isArray(userData.courses) ? userData.courses.length : 0;
   const userPrompt = `
 这是用户的学习情况：
-- 注册时长：${sanitizeText(userData.accountAgeDays, 10)} 天
+- 注册时长：${sanitizeNumber(userData.accountAgeDays)} 天
 - 会员状态：${sanitizeBoolean(userData.isPlus) ? 'Super 会员' : '免费用户'}
-- 连续学习：${sanitizeText(userData.streak, 10)} 天
-- 总 XP：${sanitizeText(userData.totalXp, 15)} XP
-- 课程数量：${Math.min(Math.max(0, Number(userData.courses?.length) || 0), 20)} 门
-- 当前学习：${sanitizeText(userData.learningLanguage, 20)}
-- 今日 XP：${sanitizeText(userData.xpToday, 10)} XP
-- 本周 XP：${sanitizeText(userData.weeklyXp, 15)} XP
+- 连续学习：${sanitizeNumber(userData.streak)} 天
+- 总 XP：${sanitizeNumber(userData.totalXp)} XP
+- 课程数量：${Math.min(Math.max(0, courseCount), 20)} 门
+- 当前学习：${sanitizeLabel(userData.learningLanguage, 20)}
+- 今日 XP：${sanitizeNumber(userData.xpToday)} XP
+- 本周 XP：${sanitizeNumber(userData.weeklyXp)} XP
 `;
 
   return { systemPrompt, userPrompt };
@@ -193,6 +206,30 @@ function mapProviderError(status: number, provider: AiProvider): string | undefi
 }
 
 export const POST: APIRoute = async ({ request, locals }) => {
+  const siteUrl = getEnv('SITE_URL', locals);
+
+  if (!isAuthorized(request, getEnv('API_SECRET_TOKEN', locals), siteUrl)) {
+    return jsonResponse({ error: '未授权访问' }, 401);
+  }
+
+  if (!isSameOriginRequest(request, siteUrl)) {
+    return jsonResponse({ error: '非法请求来源' }, 403);
+  }
+
+  const limit = checkRateLimit(request, 'ai', AI_RATE_LIMIT);
+  if (!limit.ok) {
+    return jsonResponse(
+      { error: '请求过于频繁，请稍后再试' },
+      429,
+      { 'Retry-After': String(limit.retryAfter) },
+    );
+  }
+
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+  if (contentType && !contentType.includes('application/json')) {
+    return jsonResponse({ error: '不支持的请求类型' }, 415);
+  }
+
   const config = getAiConfig(locals);
 
   if (!config.apiKey) {
@@ -211,7 +248,18 @@ export const POST: APIRoute = async ({ request, locals }) => {
   }
 
   try {
-    const body = await request.json();
+    const bodyResult = await readBodyWithLimit(request, MAX_BODY_BYTES);
+    if (!bodyResult.ok) {
+      return jsonResponse({ error: bodyResult.error }, bodyResult.status);
+    }
+
+    let body: any;
+    try {
+      body = JSON.parse(bodyResult.text);
+    } catch {
+      return jsonResponse({ error: '请求格式无效' }, 400);
+    }
+
     const userData = body?.userData as UserData | undefined;
 
     if (!userData || typeof userData !== 'object') {
@@ -255,34 +303,42 @@ export const POST: APIRoute = async ({ request, locals }) => {
       if (fetchErr.name === 'AbortError') {
         return jsonResponse({ error: 'AI 服务响应超时，请稍后再试' }, 504);
       }
-      throw fetchErr;
-    }
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      const mappedMessage = mapProviderError(response.status, config.provider);
-
-      return jsonResponse(
-        {
-          error: mappedMessage || `AI 服务请求失败：${response.status}${errorText ? ` ${errorText}` : ''}`,
-        },
-        response.status,
-      );
+      console.error('[api/ai] upstream fetch failed', fetchErr);
+      return jsonResponse({ error: 'AI 服务连接失败，请稍后再试' }, 502);
     }
 
-    const data = await response.json();
-    const analysis = data.choices?.[0]?.message?.content?.trim();
+    try {
+      if (!response.ok) {
+        // 不把上游原始错误内容回传给客户端，避免泄露账号/接口细节
+        const mappedMessage = mapProviderError(response.status, config.provider);
+        return jsonResponse(
+          { error: mappedMessage || `AI 服务请求失败（HTTP ${response.status}）` },
+          response.status === 429 ? 429 : 502,
+        );
+      }
 
-    if (!analysis) {
-      return jsonResponse({ error: 'AI 返回了空内容' }, 502);
+      let data: any;
+      try {
+        data = await response.json();
+      } catch (parseErr: any) {
+        if (parseErr?.name === 'AbortError') {
+          return jsonResponse({ error: 'AI 服务响应超时，请稍后再试' }, 504);
+        }
+        return jsonResponse({ error: 'AI 服务返回了无效响应，请稍后再试' }, 502);
+      }
+
+      const analysis = data.choices?.[0]?.message?.content?.trim();
+
+      if (!analysis) {
+        return jsonResponse({ error: 'AI 返回了空内容' }, 502);
+      }
+
+      return jsonResponse({ analysis, provider: config.provider, model: config.model });
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    return jsonResponse({ analysis, provider: config.provider, model: config.model });
   } catch (error: unknown) {
-    let message = error instanceof Error ? error.message : '未知错误';
-    message = message.replace(/[a-zA-Z0-9._-]{20,}/g, '[REDACTED]');
-    message = message.replace(/https?:\/\/[^\s]+/g, '[API_ENDPOINT]');
-    return jsonResponse({ error: `生成点评失败：${message}` }, 500);
+    console.error('[api/ai] unexpected error', error);
+    return jsonResponse({ error: '生成点评失败，请稍后重试' }, 500);
   }
 };

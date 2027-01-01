@@ -1,6 +1,6 @@
 ---
 import { ClientRouter } from 'astro:transitions';
-import { getEnv } from '../utils/env';
+import { resolveSiteUrl } from '../utils/siteUrl';
 
 interface Props {
   title: string;
@@ -14,9 +14,7 @@ const {
   robots = "index, follow"
 } = Astro.props;
 
-const host = Astro.request.headers.get('x-forwarded-host') || Astro.request.headers.get('host') || Astro.url.host;
-const protocol = Astro.request.headers.get('x-forwarded-proto') || 'https';
-const siteUrl = getEnv('SITE_URL', Astro.locals) || `${protocol}://${host}`;
+const siteUrl = resolveSiteUrl(Astro.request, Astro.url, Astro.locals);
 const canonicalURL = new URL(Astro.url.pathname, siteUrl).toString();
 
 // Google 搜索结果中展示的网站结构化数据 (JSON-LD WebSite)
@@ -28,6 +26,7 @@ const websiteSchema = {
   "alternateName": ["多邻国学习数据仪表盘", "DuoEye多邻国仪表盘", "DuoEye Duolingo Dashboard"],
   "url": siteUrl
 };
+const safeJsonLd = JSON.stringify(websiteSchema).replace(/</g, '\\u003c');
 ---
 
 <!doctype html>
@@ -106,7 +105,7 @@ const websiteSchema = {
     <link rel="manifest" href="/site.webmanifest" />
 
     <!-- Structured Data (JSON-LD) for Search Results Name Label -->
-    <script type="application/ld+json" set:html={JSON.stringify(websiteSchema)} />
+    <script type="application/ld+json" set:html={safeJsonLd} />
   </head>
   <body class="min-h-screen font-sans antialiased text-apple-dark1 dark:text-white">
     <slot />

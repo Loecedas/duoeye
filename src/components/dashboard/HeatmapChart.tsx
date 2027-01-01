@@ -1,13 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { DuoColors } from '../../styles/duolingoColors';
-import { getBrowserTimeZone, getDateKeyInTimeZone } from '../../utils/timezone';
+import { DEFAULT_TIMEZONE, getBrowserTimeZone, getDateKeyInTimeZone } from '../../utils/timezone';
 
 interface HeatmapChartProps {
   data: { date: string; xp: number; time?: number }[];
   forceViewMode?: ViewMode;
   closeTooltipOnScroll?: boolean;
   registrationYear?: number;
+  initialYear?: number;
 }
 
 type ViewMode = 'quarter' | 'half' | 'year';
@@ -145,11 +146,12 @@ function HeatmapChart({
   forceViewMode,
   closeTooltipOnScroll = false,
   registrationYear,
+  initialYear,
 }: HeatmapChartProps) {
   const now = new Date();
-  const timeZone = getBrowserTimeZone();
+  const [timeZone, setTimeZone] = useState(DEFAULT_TIMEZONE);
   const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-  const [selectedYear, setSelectedYear] = useState(now.getFullYear());
+  const [selectedYear, setSelectedYear] = useState(() => initialYear ?? now.getFullYear());
   const [selectedQuarter, setSelectedQuarter] = useState(Math.ceil((now.getMonth() + 1) / 3));
   const [selectedHalf, setSelectedHalf] = useState(now.getMonth() < 6 ? 1 : 2);
   const [viewMode, setViewMode] = useState<ViewMode>(forceViewMode || 'year');
@@ -163,6 +165,11 @@ function HeatmapChart({
   const carouselRef = useRef<HTMLDivElement>(null);
   const isProgrammaticScrollRef = useRef(false);
   const scrollTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const browserTimeZone = getBrowserTimeZone();
+    setTimeZone((current) => (current === browserTimeZone ? current : browserTimeZone));
+  }, []);
 
   useEffect(() => {
     setTooltip(null);
@@ -233,7 +240,7 @@ function HeatmapChart({
     const xpByDate = new Map<string, number>();
     const timeByDate = new Map<string, number | undefined>();
     const yearSet = new Set<number>();
-    const currentYear = new Date().getFullYear();
+    const currentYear = initialYear ?? new Date().getFullYear();
 
     for (const item of data) {
       if (!item.date) continue;
@@ -260,7 +267,7 @@ function HeatmapChart({
     if (!years.length) years.push(currentYear);
 
     return { xpMap: xpByDate, timeMap: timeByDate, sortedYears: years };
-  }, [data, registrationYear]);
+  }, [data, registrationYear, initialYear]);
 
   const yearMaxXp = useMemo(() => {
     const start = new Date(selectedYear, 0, 1);

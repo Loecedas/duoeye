@@ -37,11 +37,6 @@ const USERDATA_STORAGE_KEY = 'duoeye_userdata';
 const LAST_LOADED_AT_STORAGE_KEY = 'duoeye_last_loaded_at';
 const LAST_TIMEZONE_STORAGE_KEY = 'duoeye_last_timezone';
 
-function getInitialEmojiIconMode(): EmojiIconMode {
-  if (typeof window === 'undefined') return 'emoji';
-  return resolveEmojiIconMode(window.localStorage.getItem(EMOJI_ICON_MODE_STORAGE_KEY));
-}
-
 function readStoredLoadedAt(): number | null {
   if (typeof window === 'undefined') return null;
 
@@ -568,21 +563,11 @@ export default function DuoDashApp({
   const [userData, setUserData] = useState<UserData | null>(initialUserData);
   const [username, setUsername] = useState(initialUsername);
   const [loadError, setLoadError] = useState(initialLoadError);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
-    if (typeof window === 'undefined') return 'system';
-    return resolveThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
-  });
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => {
-    if (typeof window === 'undefined') return 'light';
-    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
-    const mode = resolveThemeMode(savedTheme);
-    if (mode === 'system') {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    return mode;
-  });
+  // 初始值保持与服务端渲染一致，挂载后再从 localStorage 同步，避免 hydration mismatch
+  const [themeMode, setThemeMode] = useState<ThemeMode>('system');
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('light');
   const [animationsEnabled, setAnimationsEnabled] = useState(true);
-  const [emojiIconMode, setEmojiIconMode] = useState<EmojiIconMode>(getInitialEmojiIconMode);
+  const [emojiIconMode, setEmojiIconMode] = useState<EmojiIconMode>('emoji');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(() => (initialUserData ? Date.now() : readStoredLoadedAt()));
   const [loading, setLoading] = useState(Boolean(initialUsername) && !initialUserData && !initialLoadError);
@@ -618,6 +603,13 @@ export default function DuoDashApp({
     localStorage.removeItem(LAST_LOADED_AT_STORAGE_KEY);
     sessionStorage.removeItem(LAST_TIMEZONE_STORAGE_KEY);
     localStorage.removeItem(LAST_TIMEZONE_STORAGE_KEY);
+  }
+
+  function clearStoredSession(): void {
+    clearStoredDashboardState();
+    sessionStorage.removeItem(USERNAME_STORAGE_KEY);
+    localStorage.removeItem(USERNAME_STORAGE_KEY);
+    sessionStorage.removeItem('duoeye_ai_review');
   }
 
   async function fetchDashboardData(activeUsername: string, signal?: AbortSignal): Promise<UserData> {
@@ -664,8 +656,7 @@ export default function DuoDashApp({
 
     async function bootstrap(): Promise<void> {
       const urlUsername = new URLSearchParams(window.location.search).get('username')?.trim() || '';
-      const sessionUsername = sessionStorage.getItem(USERNAME_STORAGE_KEY)?.trim() || localStorage.getItem(USERNAME_STORAGE_KEY)?.trim() || '';
-      const storedUsername = sessionUsername || localStorage.getItem(USERNAME_STORAGE_KEY)?.trim() || '';
+      const storedUsername = sessionStorage.getItem(USERNAME_STORAGE_KEY)?.trim() || localStorage.getItem(USERNAME_STORAGE_KEY)?.trim() || '';
       const activeUsername = urlUsername || storedUsername || initialUsername?.trim() || '';
       const activeTimeZone = getBrowserTimeZone();
       const sessionUserData = sessionStorage.getItem(USERDATA_STORAGE_KEY);
@@ -747,7 +738,7 @@ export default function DuoDashApp({
       } catch (error) {
         if (controller.signal.aborted || isCancelled) return;
 
-        clearStoredDashboardState();
+        clearStoredSession();
         setUserData(null);
         setLoadError(error instanceof Error ? error.message : '获取学习数据失败');
         setLastLoadedAt(null);
@@ -770,42 +761,10 @@ export default function DuoDashApp({
     applyResolvedTheme(initialResolvedTheme);
     bootstrap();
 
-    const returnToHome = () => {
-      // 立即清除存储，确保返回首页时状态已重置
-      sessionStorage.removeItem(USERNAME_STORAGE_KEY);
-      sessionStorage.removeItem(USERDATA_STORAGE_KEY);
-      sessionStorage.removeItem(LAST_LOADED_AT_STORAGE_KEY);
-      sessionStorage.removeItem(LAST_TIMEZONE_STORAGE_KEY);
-      localStorage.removeItem(USERNAME_STORAGE_KEY);
-      localStorage.removeItem(USERDATA_STORAGE_KEY);
-      localStorage.removeItem(LAST_LOADED_AT_STORAGE_KEY);
-      localStorage.removeItem(LAST_TIMEZONE_STORAGE_KEY);
-      window.location.href = '/';
-    };
-
-    const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        returnToHome();
-      }
-    };
-
-    const handlePopState = () => {
-      // 处理物理返回键
-      returnToHome();
-    };
-
-    // 使用 capture: true 确保在捕获阶段就能截获事件，提高灵敏度
-    window.addEventListener('keydown', handleGlobalKeyDown, true);
-    window.addEventListener('popstate', handlePopState);
-
     return () => {
       isCancelled = true;
       controller.abort();
       window.clearTimeout(timer);
-      window.removeEventListener('keydown', handleGlobalKeyDown, true);
-      window.removeEventListener('popstate', handlePopState);
     };
   }, []);
 
@@ -897,6 +856,7 @@ export default function DuoDashApp({
             {username ? <p className="mt-2 text-xs text-apple-gray6/80 dark:text-apple-dark6/80">@{username}</p> : null}
             <a
               href="/"
+              onClick={clearStoredSession}
               className="mt-6 inline-flex items-center gap-2 rounded-full bg-[#111827] px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(17,24,39,0.14)] transition-colors duration-200 dark:bg-white dark:text-apple-dark1"
             >
               返回首页
@@ -949,14 +909,7 @@ export default function DuoDashApp({
             onToggleEmojiIconMode={toggleEmojiIconMode}
             onRefresh={reloadDashboardData}
             onLogout={() => {
-              sessionStorage.removeItem(USERNAME_STORAGE_KEY);
-              sessionStorage.removeItem(USERDATA_STORAGE_KEY);
-              sessionStorage.removeItem(LAST_LOADED_AT_STORAGE_KEY);
-              sessionStorage.removeItem(LAST_TIMEZONE_STORAGE_KEY);
-              localStorage.removeItem(USERNAME_STORAGE_KEY);
-              localStorage.removeItem(USERDATA_STORAGE_KEY);
-              localStorage.removeItem(LAST_LOADED_AT_STORAGE_KEY);
-              localStorage.removeItem(LAST_TIMEZONE_STORAGE_KEY);
+              clearStoredSession();
               window.location.assign('/');
             }}
           />

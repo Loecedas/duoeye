@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UserData } from '../../types';
-import EmojiIcon from '../icons/EmojiIcon';
 import DuoMascot from '../icons/DuoMascot';
 import { ChatIcon } from '../icons/CommonIcons';
 
@@ -8,39 +7,114 @@ interface DuoReviewProps {
   userData: UserData;
 }
 
+const REVIEW_CACHE_KEY = 'duoeye_ai_review';
+
+function buildReviewCacheKey(userData: UserData): string {
+  return [
+    userData.learningLanguage,
+    userData.totalXp,
+    userData.streak,
+    userData.xpToday ?? 0,
+    userData.weeklyXp ?? 0,
+    userData.isPlus ? 1 : 0,
+    userData.courses?.length ?? 0,
+  ].join('|');
+}
+
+function readCachedReview(key: string): string | null {
+  try {
+    const raw = sessionStorage.getItem(REVIEW_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { key?: string; analysis?: string };
+    if (parsed?.key === key && typeof parsed.analysis === 'string' && parsed.analysis.trim()) {
+      return parsed.analysis;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedReview(key: string, analysis: string): void {
+  try {
+    sessionStorage.setItem(REVIEW_CACHE_KEY, JSON.stringify({ key, analysis }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function DuoReview({ userData }: DuoReviewProps) {
   const [analysis, setAnalysis] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const userDataRef = useRef(userData);
 
-  const fetchAnalysis = useCallback(async () => {
+  userDataRef.current = userData;
+  const cacheKey = buildReviewCacheKey(userData);
+
+  const fetchAnalysis = useCallback(async (force = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    if (!force) {
+      const cached = readCachedReview(cacheKey);
+      if (cached) {
+        setAnalysis(cached);
+        setError(null);
+        setLoading(false);
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
 
     try {
+      const currentUserData = userDataRef.current;
       const response = await fetch('/api/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userData }),
+        body: JSON.stringify({
+          // 仅发送生成点评所需的摘要字段，避免把完整历史流水传给接口导致请求体过大
+          userData: {
+            accountAgeDays: currentUserData.accountAgeDays,
+            isPlus: currentUserData.isPlus,
+            streak: currentUserData.streak,
+            totalXp: currentUserData.totalXp,
+            courses: currentUserData.courses,
+            learningLanguage: currentUserData.learningLanguage,
+            xpToday: currentUserData.xpToday,
+            weeklyXp: currentUserData.weeklyXp,
+          },
+        }),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         throw new Error(data.error || '获取点评失败');
       }
 
       const data = await response.json();
-      setAnalysis(data.analysis);
+      const nextAnalysis = typeof data.analysis === 'string' ? data.analysis : '';
+      setAnalysis(nextAnalysis);
+      if (nextAnalysis) writeCachedReview(cacheKey, nextAnalysis);
     } catch (requestError) {
+      if (controller.signal.aborted) return;
       setError(requestError instanceof Error ? requestError.message : '获取点评失败');
       setAnalysis(null);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [userData]);
+  }, [cacheKey]);
 
   useEffect(() => {
-    fetchAnalysis();
+    fetchAnalysis(false);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchAnalysis]);
 
   return (
@@ -88,7 +162,7 @@ export default function DuoReview({ userData }: DuoReviewProps) {
                 <p className="text-sm leading-7 text-apple-gray6 dark:text-apple-dark6">{error}</p>
                 <button
                   id="btn-retry-review"
-                  onClick={fetchAnalysis}
+                  onClick={() => fetchAnalysis(true)}
                   className="inline-flex items-center rounded-full border border-black/5 bg-white px-4 py-2 text-sm font-semibold text-apple-dark1 shadow-[0_4px_12px_rgba(15,23,42,0.04)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_8px_18px_rgba(15,23,42,0.08)] dark:border-white/10 dark:bg-white/8 dark:text-white"
                 >
                   重试
@@ -115,7 +189,7 @@ export default function DuoReview({ userData }: DuoReviewProps) {
         <div className="mt-5 flex justify-end">
           <button
             id="btn-refresh-review"
-            onClick={fetchAnalysis}
+            onClick={() => fetchAnalysis(true)}
             disabled={loading}
             className="inline-flex items-center whitespace-nowrap rounded-full bg-[#111827] px-4 py-2.5 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(17,24,39,0.14)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_24px_rgba(17,24,39,0.2)] disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:translate-y-0 disabled:hover:shadow-[0_8px_20px_rgba(17,24,39,0.14)] dark:bg-white dark:text-apple-dark1"
           >

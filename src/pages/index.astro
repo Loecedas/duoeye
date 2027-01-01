@@ -1,8 +1,10 @@
 ---
 import LandingHero from '../components/LandingHero';
 import Layout from '../layouts/Layout.astro';
+
+const currentYear = new Date().getFullYear();
 ---
 
 <Layout title="DuoEye - 多邻国学习数据仪表盘">
-  <LandingHero client:load />
+  <LandingHero client:load initialYear={currentYear} />
 </Layout>
